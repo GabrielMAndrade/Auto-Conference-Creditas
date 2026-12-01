@@ -39,9 +39,11 @@ def main():
     ENTRAR = FORM + '/div[3]/div[1]/button'
     LISTA = '/html/body/main/div[2]/section/main/div[4]/div[2]/div'
     PRIMEIRO_CARD = LISTA + '/div[1]/div'
-    VALOR_LIBERADO = LISTA + '/div[2]/div/div[1]/div/button'
-    PARCELAS = LISTA + '/div[1]/div[2]/div/div[1]/div/div/div[3]/span'
-    STATUS = LISTA + '/div[1]/div[1]/div/td[4]/div/div/p'
+    # Painel expandido da primeira proposta: XPath exato informado.
+    INFORMACOES = '/html/body/main/div[2]/section/main/div[4]/div[2]/div[1]/div[2]/div'
+    # O status fica no cabeçalho, fora do painel de informações.
+    STATUS_PROPOSTA = '/html/body/main/div[2]/section/main/div[4]/div[2]/div[1]/div[1]/div/td[4]/div/div/p'
+    ESTABILIDADE_INFORMACOES = 1
 
     destino = pasta / 'resultados' / 'resultado_creditas.json'
     driver = None
@@ -60,13 +62,6 @@ def main():
         nonlocal etapa
         etapa = nome
         print(nome, flush=True)
-
-    def separar_parcelas(texto):
-        # Preserva o texto bruto, mesmo se o formato do portal variar.
-        qtd = re.search(r'(?<![\d,.])(\d{1,3})\s*(?:[xX×]|parcelas?\b|vezes\b)', texto, re.I)
-        valor = re.search(r'R\$\s*(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}', texto, re.I)
-        return (int(qtd.group(1)) if qtd else None,
-                valor.group(0) if valor else None)
 
     try:
         # Não deixa o resultado anterior disponível como se fosse desta consulta.
@@ -183,24 +178,41 @@ def main():
         registrar_etapa('Abrir primeira proposta')
         clicar(PRIMEIRO_CARD)
 
-        registrar_etapa('Capturar valor liberado')
-        valor_liberado = espera().until(lambda d: texto(VALOR_LIBERADO))
-        registrar_etapa('Capturar quantidade e valor das parcelas')
-        parcelas = espera().until(lambda d: texto(PARCELAS))
-        registrar_etapa('Capturar estado da proposta')
-        status = espera().until(lambda d: texto(STATUS))
-        qtd, valor_parcela = separar_parcelas(parcelas)
+        registrar_etapa('Capturar todas as informações da proposta')
+        ultimo_texto = None
+        texto_desde = 0.0
+
+        def informacoes_carregadas(d):
+            nonlocal ultimo_texto, texto_desde
+            conteudo = texto(INFORMACOES)
+            if not conteudo or conteudo.strip().lower().rstrip('.…') in ('carregando', 'aguarde', 'loading'):
+                ultimo_texto = None
+                return False
+            agora = time.monotonic()
+            if conteudo != ultimo_texto:
+                ultimo_texto = conteudo
+                texto_desde = agora
+                return False
+            return conteudo if agora - texto_desde >= ESTABILIDADE_INFORMACOES else False
+
+        texto_completo = espera().until(informacoes_carregadas)
+        informacoes = [linha.strip() for linha in texto_completo.splitlines()
+                       if linha.strip()]
+
+        # Campo opcional: não interrompe a captura caso o status não esteja visível.
+        try:
+            status_proposta = texto(STATUS_PROPOSTA) or None
+        except (StaleElementReferenceException, WebDriverException):
+            status_proposta = None
 
         registrar_etapa('Salvar resultado')
         salvar({
             'sucesso': True,
             'banco': 'Creditas',
             'cpf_consultado': CPF,
-            'valor_liberado_ao_cliente': valor_liberado,
-            'quantidade_e_valor_parcelas': parcelas,
-            'qtd_parcelas': qtd,
-            'valor_parcela': valor_parcela,
-            'status_proposta': status,
+            'status_proposta': status_proposta,
+            'informacoes': informacoes,
+            'texto_completo': texto_completo,
         })
         print(f'Consulta concluída. Resultado salvo em: {destino}', flush=True)
         return 0
